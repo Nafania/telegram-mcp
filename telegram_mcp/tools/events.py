@@ -23,9 +23,12 @@ import time
 import logging
 from collections import deque
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
+from mcp.types import CallToolResult, TextContent
+from pydantic import BaseModel, ConfigDict
 from telethon import events as _events
 from telethon import utils
 
@@ -598,9 +601,61 @@ async def wait_for_events(
         return log_and_format_error("wait_for_events", e, chat_id=chat_id)
 
 
+# --- Structured output for get_messages_after (nafania fork patch, see FORK.md) ---
+#
+# Upstream returns a JSON *string*, so FastMCP publishes outputSchema
+# {"result": string} and structuredContent is {"result": "<json text>"}: a client
+# that reads structuredContent by JSON pointer (/messages) sees a string, not a
+# list. This tool instead declares an object result with a `messages` array and
+# returns the same payload both as text content (unchanged) and as
+# structuredContent. Errors stay what they were - a text message - but are raised
+# as MCP tool errors, which are exempt from outputSchema validation.
+
+
+class MessagesAfterResult(BaseModel):
+    """Object result of get_messages_after (also its MCP outputSchema)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    chat_id: int
+    chat_type: str
+    has_more: bool
+    messages: List[Dict[str, Any]]
+    topics: Optional[Dict[str, Any]] = None
+    next_after_id: Optional[int] = None
+
+
+def _structured_object(fn):
+    """Turn a tool's dict result into text + structuredContent; text results into ToolError.
+
+    Sits between @mcp.tool and @with_account, so it also sees the strings those
+    decorators return themselves (floodgate deferral, multi-account fan-out).
+    """
+
+    @wraps(fn)
+    async def wrapper(*args, **kwargs):
+        result = await fn(*args, **kwargs)
+        if isinstance(result, dict):
+            text = json.dumps(result, ensure_ascii=False, default=json_serializer)
+            return CallToolResult(
+                content=[TextContent(type="text", text=text)],
+                structuredContent=json.loads(text),
+            )
+        if isinstance(result, str):
+            raise ToolError(result)
+        # with_account's all-accounts fan-out mixes "[label]" strings and dicts.
+        raise ToolError(
+            "get_messages_after returns one object per call: pass `account` "
+            "(the label of the account the message event came from)."
+        )
+
+    return wrapper
+
+
 @mcp.tool(
     annotations=ToolAnnotations(title="Get Messages After", openWorldHint=True, readOnlyHint=True)
 )
+@_structured_object
 @with_account(readonly=True)
 @validate_id("chat_id", topic_aware=True)
 @flood_category("history")
@@ -609,7 +664,7 @@ async def get_messages_after(
     after_id: Optional[int] = None,
     limit: int = 50,
     account: Optional[str] = None,
-) -> str:
+) -> MessagesAfterResult:
     """
     Messages of a chat newer than `after_id`, oldest first, as JSON records -
     for integrators that resume from the last message they saw. Without
@@ -691,7 +746,7 @@ async def get_messages_after(
             # Messages of other topics were read and dropped: continue after them,
             # or a batch that dropped everything would be asked for again forever.
             payload["next_after_id"] = max(m.id for m in fetched)
-        return json.dumps(payload, ensure_ascii=False, default=json_serializer)
+        return payload
     except Exception as e:
         return log_and_format_error("get_messages_after", e, chat_id=chat_id)
 

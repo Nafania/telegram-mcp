@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 from telethon.tl import types
 
 from telegram_mcp.tools import events, messages
@@ -434,6 +435,11 @@ def test_tools_are_read_only_and_registered():
 # --- get_messages_after ----------------------------------------------------
 
 
+def _payload(result):
+    """The object a get_messages_after call returns (its structuredContent)."""
+    return result.structuredContent
+
+
 def _group_message(msg_id, *, mentioned=False, out=False, text="hi", action=None):
     msg = types.Message(
         id=msg_id,
@@ -480,7 +486,7 @@ async def test_messages_after_reads_forward_from_the_id(client):
         _group_message(13, action=types.MessageActionChatJoinedByLink(inviter_id=1)),
     ]
 
-    result = json.loads(
+    result = _payload(
         await events.get_messages_after(MARKED_SUPERGROUP_ID, after_id=10, account="test")
     )
 
@@ -499,7 +505,7 @@ async def test_messages_after_reads_forward_from_the_id(client):
 async def test_messages_after_without_id_returns_newest_oldest_first(client):
     client.get_messages.return_value = [_group_message(12), _group_message(11)]
 
-    result = json.loads(
+    result = _payload(
         await events.get_messages_after(MARKED_SUPERGROUP_ID, limit=2, account="test")
     )
 
@@ -509,9 +515,9 @@ async def test_messages_after_without_id_returns_newest_oldest_first(client):
 
 @pytest.mark.asyncio
 async def test_messages_after_rejects_a_negative_id(client):
-    result = await events.get_messages_after(MARKED_SUPERGROUP_ID, after_id=-1, account="test")
+    with pytest.raises(ToolError, match="after_id"):
+        await events.get_messages_after(MARKED_SUPERGROUP_ID, after_id=-1, account="test")
 
-    assert "after_id" in result
     client.get_messages.assert_not_called()
 
 
@@ -519,10 +525,51 @@ async def test_messages_after_rejects_a_negative_id(client):
 async def test_messages_after_respects_the_allowlist(client, monkeypatch):
     monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", "42")
 
-    result = await events.get_messages_after(MARKED_SUPERGROUP_ID, after_id=1, account="test")
+    with pytest.raises(ToolError, match="restricted"):
+        await events.get_messages_after(MARKED_SUPERGROUP_ID, after_id=1, account="test")
 
-    assert "restricted" in result
     client.get_messages.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_messages_after_publishes_an_object_output_schema():
+    tool = events.mcp._tool_manager.get_tool("get_messages_after")
+    schema = tool.fn_metadata.output_schema
+
+    assert schema["type"] == "object"
+    assert "result" not in schema["properties"]
+    assert schema["properties"]["messages"]["type"] == "array"
+    assert {"chat_id", "chat_type", "has_more", "messages"} <= set(schema["required"])
+    assert tool.annotations.readOnlyHint is True
+
+
+@pytest.mark.asyncio
+async def test_messages_after_structured_content_is_the_object_and_text_is_unchanged(client):
+    client.get_messages.return_value = [_group_message(11, text="привет")]
+
+    tool = events.mcp._tool_manager.get_tool("get_messages_after")
+    result = await tool.run(
+        {"chat_id": MARKED_SUPERGROUP_ID, "after_id": 10, "account": "test"}, convert_result=True
+    )
+
+    assert isinstance(result, events.CallToolResult)
+    structured = result.structuredContent
+    assert isinstance(structured["messages"], list) and structured["messages"][0]["id"] == 11
+    assert "result" not in structured
+    # Text content still carries the same JSON, unescaped.
+    assert json.loads(result.content[0].text) == structured
+    assert "привет" in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_messages_after_errors_are_tool_errors_not_a_string_result(client):
+    tool = events.mcp._tool_manager.get_tool("get_messages_after")
+
+    with pytest.raises(ToolError, match="after_id"):
+        await tool.run(
+            {"chat_id": MARKED_SUPERGROUP_ID, "after_id": -1, "account": "test"},
+            convert_result=True,
+        )
 
 
 # --- send_message ----------------------------------------------------------
@@ -661,7 +708,7 @@ async def test_messages_after_names_topics_once(forum_client):
         count=1, topics=[topic], messages=[], chats=[], users=[], pts=0
     )
 
-    result = json.loads(await events.get_messages_after(MARKED_SUPERGROUP_ID, account="test"))
+    result = _payload(await events.get_messages_after(MARKED_SUPERGROUP_ID, account="test"))
 
     assert result["topics"] == {"3": "Ideas"}
     first, reply = sorted(result["messages"], key=lambda m: m["id"])

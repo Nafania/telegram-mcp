@@ -504,7 +504,9 @@ async def test_get_messages_after_filters_and_moves_the_cursor_past_dropped_ones
     client = FakeForumClient([_msg(100, IT), _msg(101, OTHER), _msg(102, OTHER)])
     _patch_tools(monkeypatch, events, client)
 
-    payload = json.loads(await events.get_messages_after(chat_id=CHAT, after_id=99, limit=3))
+    payload = (
+        await events.get_messages_after(chat_id=CHAT, after_id=99, limit=3)
+    ).structuredContent
     assert [record["id"] for record in payload["messages"]] == [100]
     assert payload["next_after_id"] == 102
     assert payload["has_more"] is True
