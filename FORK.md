@@ -3,7 +3,7 @@
 Fork of [chigwell/telegram-mcp](https://github.com/chigwell/telegram-mcp), kept only to
 carry the patches below until upstream ships an equivalent. Default branch: `nafania/main`.
 
-- **Base:** upstream tag `v3.3.57` (`8b1e4cd`, 2 Dec 2026; rebased v3.3.50 -> v3.3.51 -> v3.3.52 -> v3.3.53 -> v3.3.54 -> v3.3.57 on 2 Dec 2026).
+- **Base:** upstream tag `v3.3.58` (`904cbed`, 2 Dec 2026; rebased v3.3.50 -> v3.3.51 -> v3.3.52 -> v3.3.53 -> v3.3.54 -> v3.3.57 -> v3.3.58 (3 Dec 2026)).
   From v3.3.52 `pyproject.toml` carries the real version; still identify the base by git tag.
 - **Used by:** a self-hosted deployment (Proxmox CT 107, `telegram-mcp@ivan`, HTTP transport
   behind an MCP gateway) whose agent platform polls read-only tools with an `event_source`.
@@ -15,7 +15,7 @@ FastMCP therefore publishes `outputSchema = {"result": string}` and sends
 `structuredContent = {"result": "<json text>"}`. A client that reads `structuredContent` by
 JSON pointer (e.g. `/messages`) finds a string, not an array
 ("arrayAt /messages is missing, not a list: the answer is a string").
-Checked 2 Dec 2026 (again at v3.3.51, v3.3.52, v3.3.53, v3.3.54 and v3.3.57): no upstream release, PR, issue or branch changes this (no `outputSchema`,
+Checked 2 Dec 2026 (again at v3.3.51, v3.3.52, v3.3.53, v3.3.54 v3.3.57 and v3.3.58): no upstream release, PR, issue or branch changes this (no `outputSchema`,
 `structuredContent` or `TypedDict` anywhere); `list_messages` / `get_history` / `get_messages`
 return strings by design (#89 prompt-injection boundary).
 
